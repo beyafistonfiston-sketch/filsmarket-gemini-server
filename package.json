@@ -1,0 +1,14 @@
+{
+  "name": "filsmarket-gemini-server",
+  "version": "1.0.0",
+  "description": "Serveur Gemini pour FilsMarket",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "dependencies": {
+    "@google/generative-ai": "^0.24.1",
+    "express": "^4.21.2",
+    "cors": "^2.8.5"
+  }
+}
