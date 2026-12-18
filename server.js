@@ -20,6 +20,63 @@ app.get("/", (req, res) => {
     });
 });
 
+const attendre = (ms) =>
+    new Promise(resolve => setTimeout(resolve, ms));
+
+function obtenirStatutErreur(error) {
+    const texte = String(error.message || "");
+
+    if (error.status || error.code) {
+        return Number(error.status || error.code);
+    }
+
+    const correspondance = texte.match(/\b(429|500|503|504)\b/);
+    return correspondance ? Number(correspondance[1]) : 0;
+}
+
+function estErreurTemporaire(error) {
+    const statut = obtenirStatutErreur(error);
+    return [429, 500, 503, 504].includes(statut);
+}
+
+async function analyserAvecModele(model, prompt, mimeType, imageBase64) {
+    const result = await ai.models.generateContent({
+        model: model,
+        contents: [
+            {
+                role: "user",
+                parts: [
+                    { text: prompt },
+                    {
+                        inlineData: {
+                            mimeType: mimeType,
+                            data: imageBase64
+                        }
+                    }
+                ]
+            }
+        ],
+        config: {
+            responseMimeType: "application/json"
+        }
+    });
+
+    const texte = result.text;
+
+    if (!texte) {
+        throw new Error("Gemini n'a retourné aucun résultat.");
+    }
+
+    const debut = texte.indexOf("{");
+    const fin = texte.lastIndexOf("}");
+
+    if (debut === -1 || fin === -1) {
+        throw new Error("Réponse JSON invalide de Gemini.");
+    }
+
+    return JSON.parse(texte.substring(debut, fin + 1));
+}
+
 app.post("/scanner", async (req, res) => {
     try {
         const imageBase64 = req.body.imageBase64;
@@ -67,49 +124,88 @@ Réponds uniquement avec un JSON valide selon cette structure :
 }
 `;
 
-        const result = await ai.models.generateContent({
-            model: "gemini-3.8-flash",
-            contents: [
-                {
-                    role: "user",
-                    parts: [
-                        { text: prompt },
-                        {
-                            inlineData: {
-                                mimeType: mimeType,
-                                data: imageBase64
-                            }
-                        }
-                    ]
+        let donnees = null;
+        let dernierErreur = null;
+
+        const modeles = [
+            "gemini-3.8-flash",
+            "gemini-3.5-flash-lite"
+        ];
+
+        for (const modele of modeles) {
+            const nombreEssais = 2;
+
+            for (let essai = 1; essai <= nombreEssais; essai++) {
+                try {
+                    console.log(
+                        "Analyse avec " + modele +
+                        ", tentative " + essai
+                    );
+
+                    donnees = await analyserAvecModele(
+                        modele,
+                        prompt,
+                        mimeType,
+                        imageBase64
+                    );
+
+                    console.log("Analyse réussie avec " + modele);
+                    break;
+
+                } catch (error) {
+                    dernierErreur = error;
+
+                    console.error(
+                        "Erreur " + modele +
+                        ", tentative " + essai + " :",
+                        error.message
+                    );
+
+                    if (!estErreurTemporaire(error)) {
+                        break;
+                    }
+
+                    if (essai < nombreEssais) {
+                        await attendre(2000 * essai);
+                    }
                 }
-            ],
-            config: {
-                responseMimeType: "application/json"
             }
-        });
 
-        const texte = result.text;
+            if (donnees) {
+                break;
+            }
 
-        if (!texte) {
-            throw new Error("Gemini n'a retourné aucun résultat.");
+            console.log("Passage au modèle suivant...");
         }
 
-        const debut = texte.indexOf("{");
-        const fin = texte.lastIndexOf("}");
+        if (!donnees) {
+            const statut = dernierErreur
+                ? obtenirStatutErreur(dernierErreur)
+                : 503;
 
-        if (debut === -1 || fin === -1) {
-            throw new Error("Réponse JSON invalide de Gemini.");
+            return res.status(
+                statut === 429 ? 429 : 503
+            ).json({
+                success: false,
+                message:
+                    "Gemini est temporairement indisponible. " +
+                    "Réessaie dans quelques instants.",
+                error: dernierErreur
+                    ? dernierErreur.message
+                    : "Aucune réponse des modèles."
+            });
         }
-
-        const donnees = JSON.parse(texte.substring(debut, fin + 1));
 
         if (!Array.isArray(donnees.transactions)) {
-            throw new Error("Aucune liste de transactions trouvée.");
+            throw new Error(
+                "Aucune liste de transactions trouvée."
+            );
         }
 
         const transactions = donnees.transactions.map((t) => ({
             telephone: String(t.telephone || "").trim(),
-            montant: String(t.montant || "").replace(/[^0-9]/g, ""),
+            montant: String(t.montant || "")
+                .replace(/[^0-9]/g, ""),
             beneficiaire: String(t.beneficiaire || "").trim(),
             annulee: t.annulee === true
         }));
@@ -131,5 +227,7 @@ Réponds uniquement avec un JSON valide selon cette structure :
 });
 
 app.listen(PORT, () => {
-    console.log("FilsMarket Gemini Server démarré sur le port " + PORT);
+    console.log(
+        "FilsMarket Gemini Server démarré sur le port " + PORT
+    );
 });
